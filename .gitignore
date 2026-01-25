@@ -1,0 +1,14 @@
+# Compiled Executables
+*.exe
+
+# Build artifacts
+*.o
+*.obj
+
+# Local environment / IDE
+.vscode/
+.idea/
+
+# Large datasets
+./data
+data/*
