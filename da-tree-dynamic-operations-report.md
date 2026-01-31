@@ -275,10 +275,18 @@ void DATree::handle_leaf_underflow(DALeafNode* leaf, DAInnerNode* parent, int ch
 
 | Feature | ALEX | DA-Tree |
 |---------|------|---------|
-| Model Type | Piecewise linear | Per-node linear |
+| Model Type | Piecewise linear (RMI-style) | Per-node linear (simpler) |
 | Update Strategy | Gapped arrays + exponential expansion | Direct retraining |
-| Complexity | More complex, adaptive | Simpler, deterministic |
-| Insert Performance | ~500ns (from paper) | ~446ns (our results) |
+| Complexity | More complex, highly adaptive | Simpler, deterministic |
+| Space Overhead | Variable (gaps in arrays) | Fixed node sizes |
+| Concurrency | Designed for it | Single-threaded |
+
+**Note:** Direct performance comparison between ALEX and DA-Tree is not valid since:
+- ALEX benchmarks were run on Intel i9-9900K with 64GB RAM
+- Our benchmarks were run on Apple Silicon MacBook Air
+- Different compilers, OS, and memory hierarchies
+
+**What we can say:** DA-Tree adopts similar principles (learned models for position prediction) but with a simpler per-node approach rather than ALEX's global RMI structure.
 
 **Reference:** [ALEX: An Updatable Adaptive Learned Index (SIGMOD 2020)](https://www.microsoft.com/en-us/research/publication/msr-alex-techreport/)
 
@@ -290,6 +298,8 @@ void DATree::handle_leaf_underflow(DALeafNode* leaf, DAInnerNode* parent, int ch
 | Update Strategy | Buffer + rebuild | In-place + retrain |
 | Space Overhead | Lower (shared segments) | Higher (per-node models) |
 | Update Latency | Amortized | Consistent |
+
+**Note:** Similarly, we cannot directly compare performance numbers across different papers/hardware.
 
 **Reference:** [The PGM-index (VLDB 2020)](http://www.vldb.org/pvldb/vol13/p1162-ferragina.pdf)
 
