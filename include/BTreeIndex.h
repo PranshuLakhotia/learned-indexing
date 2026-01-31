@@ -9,4 +9,9 @@ class BTreeIndex {
 public:
     void bulk_load(const std::vector<uint64_t>& data);
     int64_t lookup(uint64_t key) const;
+    
+    // Dynamic operations
+    bool insert(uint64_t key, uint64_t value);
+    bool remove(uint64_t key);
+    size_t size() const { return tree.size(); }
 };

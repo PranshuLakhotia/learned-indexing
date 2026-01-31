@@ -40,9 +40,9 @@ struct DAInnerNode : public DANodeBase {
     int max_slots;
 
     DAInnerNode(int slots) : max_slots(slots) {
-        slotkey = new uint64_t[slots];
-        childid = new DANodeBase*[slots + 1];
-        for (int i = 0; i <= slots; i++) childid[i] = nullptr;
+        slotkey = new uint64_t[slots + 1];  // +1 for overflow before split
+        childid = new DANodeBase*[slots + 2];  // +2 for overflow
+        for (int i = 0; i <= slots + 1; i++) childid[i] = nullptr;
     }
 
     ~DAInnerNode() {
@@ -60,8 +60,8 @@ struct DALeafNode : public DANodeBase {
     int max_slots;
 
     DALeafNode(int slots) : max_slots(slots), next_leaf(nullptr), prev_leaf(nullptr) {
-        keys = new uint64_t[slots];
-        values = new uint64_t[slots];
+        keys = new uint64_t[slots + 1];  // +1 for overflow before split
+        values = new uint64_t[slots + 1];
         level = 0;
     }
 
@@ -79,6 +79,12 @@ public:
 
     void bulk_load(const std::vector<uint64_t>& data);
     int64_t lookup(uint64_t key) const;
+    
+    // Dynamic operations (Milestone 6)
+    bool insert(uint64_t key, uint64_t value);
+    bool remove(uint64_t key);
+    size_t size() const { return num_items_; }
+    
     size_t memory_usage() const;
     DATreeModelStats model_stats() const;
 
@@ -103,4 +109,30 @@ private:
     // Recursive helpers for stats/memory
     void collect_stats(DANodeBase* node, DATreeModelStats& stats) const;
     size_t count_memory(DANodeBase* node) const;
+    
+    // Insert/Delete helpers
+    struct InsertResult {
+        bool split_occurred;
+        bool was_duplicate;  // true if key already existed (value updated, not inserted)
+        uint64_t separator_key;
+        DANodeBase* new_node;
+    };
+    
+    InsertResult insert_recursive(DANodeBase* node, uint64_t key, uint64_t value);
+    DALeafNode* split_leaf(DALeafNode* leaf, uint64_t& separator_key);
+    DAInnerNode* split_inner(DAInnerNode* inner, uint64_t& separator_key);
+    void retrain_leaf_model(DALeafNode* leaf);
+    void retrain_inner_model(DAInnerNode* inner);
+    
+    struct RemoveResult {
+        bool found;
+        bool underflow;
+    };
+    
+    RemoveResult remove_recursive(DANodeBase* node, uint64_t key, 
+                                   DAInnerNode* parent, int child_idx);
+    void handle_leaf_underflow(DALeafNode* leaf, DAInnerNode* parent, int child_idx);
+    void handle_inner_underflow(DAInnerNode* node, DAInnerNode* parent, int child_idx);
+    int min_leaf_keys() const { return leaf_slots_ / 2; }
+    int min_inner_keys() const { return inner_slots_ / 2; }
 };

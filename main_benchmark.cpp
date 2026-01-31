@@ -6,6 +6,7 @@
 #include "BinarySearch.h"
 #include "BTreeIndex.h"
 #include "DATree.h"
+#include "PGMIndex.h"
 #include "Benchmark.h"
 
 using namespace std;
@@ -49,6 +50,18 @@ int main(int argc, char* argv[]) {
     double da_build_ms = chrono::duration<double, milli>(t1 - t0).count();
     size_t da_memory = datree.memory_usage();
 
+    // PGM-Index
+    PGMIndexWrapper pgm;
+    t0 = chrono::high_resolution_clock::now();
+    pgm.bulk_load(data);
+    t1 = chrono::high_resolution_clock::now();
+    double pgm_build_ms = chrono::duration<double, milli>(t1 - t0).count();
+    size_t pgm_memory = pgm.size_in_bytes() + data.size() * sizeof(uint64_t); // index + data array
+
+    cout << "\n--- Index Statistics ---\n";
+    cout << "PGM-Index: " << pgm.segments_count() << " segments, " << pgm.height() << " levels\n";
+    cout << "PGM-Index size: " << pgm.size_in_bytes() / 1024.0 << " KB\n\n";
+
     // --- Workloads ---
     struct WorkloadDef {
         string name;
@@ -90,14 +103,23 @@ int main(int argc, char* argv[]) {
             da_build_ms, da_memory
         );
 
+        // PGM-Index
+        auto pgm_result = Benchmark::run(
+            "PGM-Index/" + wl.name, keys,
+            [&](uint64_t key) { return pgm.lookup(key); },
+            pgm_build_ms, pgm_memory
+        );
+
         if (csv_mode) {
             Benchmark::print_csv_row(bs_result);
             Benchmark::print_csv_row(bt_result);
             Benchmark::print_csv_row(da_result);
+            Benchmark::print_csv_row(pgm_result);
         } else {
             Benchmark::print_result(bs_result);
             Benchmark::print_result(bt_result);
             Benchmark::print_result(da_result);
+            Benchmark::print_result(pgm_result);
         }
     }
 

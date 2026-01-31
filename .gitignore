@@ -1,28 +1,30 @@
 # =========================
-# Compiled executables
-# =========================
-*.exe
-benchmark.exe
-quick_test.exe
-
-# =========================
-# Build artifacts
-# =========================
-*.o
-*.obj
-build/
-bin/
-
-# =========================
 # OS junk
 # =========================
 .DS_Store
 
 # =========================
-# Local / private markdown notes
+# Compiled binaries
 # =========================
-CLAUDE.md
-novelity.md
+*.exe
+*.out
+*.a
+*.so
+benchmark
+quick_test
+
+# =========================
+# macOS debug symbols
+# =========================
+*.dSYM/
+test_simple.exe.dSYM/
+
+# =========================
+# Build artifacts
+# =========================
+build/
+bin/
+cmake-build-*/
 
 # =========================
 # IDE / editor files
@@ -31,6 +33,16 @@ novelity.md
 .idea/
 
 # =========================
-# Large datasets (keep local)
+# Private / local notes
+# =========================
+CLAUDE.md
+novelity.md
+
+# =========================
+# Large datasets (local only)
 # =========================
 data/
+
+
+
+third_party/pgm-index/

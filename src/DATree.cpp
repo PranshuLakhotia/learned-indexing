@@ -166,19 +166,30 @@ int DATree::model_search(const uint64_t* keys, int n, uint64_t target,
     // Clamp to valid range
     predicted = std::max(0, std::min(n - 1, predicted));
 
-    int lo = std::max(0, predicted - (int)model.max_error);
-    int hi = std::min(n, predicted + (int)model.max_error + 1);
+    // Use bounded search with safety margin, but extend to full range if needed
+    // This ensures correctness even if model error exceeds recorded max_error
+    int err = std::max((int)model.max_error, 1);  // At least 1 to handle edge cases
+    int lo = std::max(0, predicted - err);
+    int hi = std::min(n, predicted + err + 1);
 
-    // Exponential search outward from predicted position
+    // Search from predicted position
     if (keys[predicted] < target) {
-        // Search right
+        // Search right within bounds first
         int pos = predicted + 1;
         while (pos < hi && keys[pos] < target) pos++;
+        // If we hit the bound and haven't found it, extend search to end
+        if (pos == hi && hi < n) {
+            while (pos < n && keys[pos] < target) pos++;
+        }
         return pos;
     } else if (predicted > 0 && keys[predicted - 1] >= target) {
-        // Search left
+        // Search left within bounds first
         int pos = predicted - 1;
         while (pos > lo && keys[pos - 1] >= target) pos--;
+        // If we hit the bound, extend search to beginning
+        if (pos == lo && lo > 0) {
+            while (pos > 0 && keys[pos - 1] >= target) pos--;
+        }
         return pos;
     } else {
         return predicted;
@@ -297,4 +308,562 @@ DATreeModelStats DATree::model_stats() const {
     if (stats.leaf_nodes_total > 0)
         stats.avg_leaf_max_error /= (double)stats.leaf_nodes_total;
     return stats;
+}
+
+// ------------------------------------------------------------------
+// Model retraining helpers
+// ------------------------------------------------------------------
+void DATree::retrain_leaf_model(DALeafNode* leaf) {
+    leaf->model.train(leaf->keys, leaf->slotuse);
+    leaf->use_model = (leaf->model.max_error <= leaf_slots_ / 4);
+}
+
+void DATree::retrain_inner_model(DAInnerNode* inner) {
+    inner->model.train(inner->slotkey, inner->slotuse);
+    inner->use_model = (inner->model.max_error <= inner_slots_ / 4);
+}
+
+// ------------------------------------------------------------------
+// Leaf node split
+// ------------------------------------------------------------------
+DALeafNode* DATree::split_leaf(DALeafNode* leaf, uint64_t& separator_key) {
+    DALeafNode* new_leaf = new DALeafNode(leaf_slots_);
+    
+    int total = leaf->slotuse;
+    int left_count = total / 2;
+    int right_count = total - left_count;
+    
+    // Move right half to new leaf
+    for (int i = 0; i < right_count; i++) {
+        new_leaf->keys[i] = leaf->keys[left_count + i];
+        new_leaf->values[i] = leaf->values[left_count + i];
+    }
+    new_leaf->slotuse = (uint16_t)right_count;
+    leaf->slotuse = (uint16_t)left_count;
+    
+    // Separator key is the max of left leaf (last key in left)
+    separator_key = leaf->keys[left_count - 1];
+    
+    // Update linked list
+    new_leaf->next_leaf = leaf->next_leaf;
+    new_leaf->prev_leaf = leaf;
+    if (leaf->next_leaf) leaf->next_leaf->prev_leaf = new_leaf;
+    leaf->next_leaf = new_leaf;
+    
+    // Retrain models on both leaves
+    retrain_leaf_model(leaf);
+    retrain_leaf_model(new_leaf);
+    
+    return new_leaf;
+}
+
+// ------------------------------------------------------------------
+// Inner node split
+// ------------------------------------------------------------------
+DAInnerNode* DATree::split_inner(DAInnerNode* inner, uint64_t& separator_key) {
+    DAInnerNode* new_inner = new DAInnerNode(inner_slots_);
+    new_inner->level = inner->level;
+    
+    int total_keys = inner->slotuse;
+    int mid = total_keys / 2;
+    
+    // Separator key goes up to parent
+    separator_key = inner->slotkey[mid];
+    
+    // Right node gets keys [mid+1, total_keys) and children [mid+1, total_keys]
+    int right_keys = total_keys - mid - 1;
+    for (int i = 0; i < right_keys; i++) {
+        new_inner->slotkey[i] = inner->slotkey[mid + 1 + i];
+        new_inner->childid[i] = inner->childid[mid + 1 + i];
+    }
+    new_inner->childid[right_keys] = inner->childid[total_keys];
+    new_inner->slotuse = (uint16_t)right_keys;
+    
+    // Left node keeps keys [0, mid) and children [0, mid]
+    inner->slotuse = (uint16_t)mid;
+    
+    // Retrain models on both inner nodes
+    retrain_inner_model(inner);
+    retrain_inner_model(new_inner);
+    
+    return new_inner;
+}
+
+// ------------------------------------------------------------------
+// Recursive insert
+// ------------------------------------------------------------------
+DATree::InsertResult DATree::insert_recursive(DANodeBase* node, uint64_t key, uint64_t value) {
+    InsertResult result = {false, false, 0, nullptr};
+    
+    if (node->level == 0) {
+        // Leaf node
+        DALeafNode* leaf = static_cast<DALeafNode*>(node);
+        
+        // Find insert position using model-guided search
+        int pos = model_search(leaf->keys, leaf->slotuse, key, leaf->model, leaf->use_model);
+        
+        // Check for duplicate key
+        if (pos < leaf->slotuse && leaf->keys[pos] == key) {
+            // Key already exists, update value
+            leaf->values[pos] = value;
+            result.was_duplicate = true;
+            return result;
+        }
+        
+        // Shift keys and values right to make room
+        for (int i = leaf->slotuse; i > pos; i--) {
+            leaf->keys[i] = leaf->keys[i - 1];
+            leaf->values[i] = leaf->values[i - 1];
+        }
+        
+        // Insert new key-value
+        leaf->keys[pos] = key;
+        leaf->values[pos] = value;
+        leaf->slotuse++;
+        
+        // Retrain model after insertion
+        retrain_leaf_model(leaf);
+        
+        // Check if split is needed
+        if (leaf->slotuse > leaf_slots_) {
+            uint64_t sep_key;
+            DALeafNode* new_leaf = split_leaf(leaf, sep_key);
+            result.split_occurred = true;
+            result.separator_key = sep_key;
+            result.new_node = new_leaf;
+        }
+        
+        return result;
+    }
+    
+    // Inner node - find correct child
+    DAInnerNode* inner = static_cast<DAInnerNode*>(node);
+    int slot;
+    if (inner->use_model && inner->slotuse > 0) {
+        int predicted = inner->model.predict(key);
+        predicted = std::max(0, std::min((int)inner->slotuse - 1, predicted));
+        
+        int lo = std::max(0, predicted - (int)inner->model.max_error);
+        int hi = std::min((int)inner->slotuse, predicted + (int)inner->model.max_error + 1);
+        
+        slot = lo;
+        while (slot < hi && inner->slotkey[slot] < key) slot++;
+        if (slot >= hi && hi < inner->slotuse) {
+            while (slot < inner->slotuse && inner->slotkey[slot] < key) slot++;
+        }
+    } else {
+        slot = binary_search_node(inner->slotkey, inner->slotuse, key);
+    }
+    
+    // Recurse into child
+    InsertResult child_result = insert_recursive(inner->childid[slot], key, value);
+    
+    // Propagate duplicate flag
+    result.was_duplicate = child_result.was_duplicate;
+    
+    // Handle child split
+    if (child_result.split_occurred) {
+        // Insert separator key and new child pointer
+        for (int i = inner->slotuse; i > slot; i--) {
+            inner->slotkey[i] = inner->slotkey[i - 1];
+            inner->childid[i + 1] = inner->childid[i];
+        }
+        inner->slotkey[slot] = child_result.separator_key;
+        inner->childid[slot + 1] = child_result.new_node;
+        inner->slotuse++;
+        
+        // Retrain model after insertion
+        retrain_inner_model(inner);
+        
+        // Check if this inner node needs to split
+        if (inner->slotuse > inner_slots_) {
+            uint64_t sep_key;
+            DAInnerNode* new_inner = split_inner(inner, sep_key);
+            result.split_occurred = true;
+            result.separator_key = sep_key;
+            result.new_node = new_inner;
+        }
+    }
+    
+    return result;
+}
+
+// ------------------------------------------------------------------
+// Public insert
+// ------------------------------------------------------------------
+bool DATree::insert(uint64_t key, uint64_t value) {
+    if (!root_) {
+        // Create first leaf
+        DALeafNode* leaf = new DALeafNode(leaf_slots_);
+        leaf->keys[0] = key;
+        leaf->values[0] = value;
+        leaf->slotuse = 1;
+        retrain_leaf_model(leaf);
+        root_ = leaf;
+        first_leaf_ = leaf;
+        num_items_ = 1;
+        return true;
+    }
+    
+    InsertResult result = insert_recursive(root_, key, value);
+    
+    if (result.was_duplicate) {
+        // Key already existed, value was updated but no new key inserted
+        return false;
+    }
+    
+    if (result.split_occurred) {
+        // Root was split, create new root
+        DAInnerNode* new_root = new DAInnerNode(inner_slots_);
+        new_root->level = root_->level + 1;
+        new_root->slotkey[0] = result.separator_key;
+        new_root->childid[0] = root_;
+        new_root->childid[1] = result.new_node;
+        new_root->slotuse = 1;
+        retrain_inner_model(new_root);
+        root_ = new_root;
+    }
+    
+    num_items_++;
+    return true;
+}
+
+// ------------------------------------------------------------------
+// Handle leaf underflow (borrow or merge)
+// ------------------------------------------------------------------
+void DATree::handle_leaf_underflow(DALeafNode* leaf, DAInnerNode* parent, int child_idx) {
+    if (!parent) return; // Root leaf doesn't underflow
+    
+    DALeafNode* left_sibling = nullptr;
+    DALeafNode* right_sibling = nullptr;
+    
+    if (child_idx > 0) {
+        left_sibling = static_cast<DALeafNode*>(parent->childid[child_idx - 1]);
+    }
+    if (child_idx < parent->slotuse) {
+        right_sibling = static_cast<DALeafNode*>(parent->childid[child_idx + 1]);
+    }
+    
+    // Try to borrow from left sibling
+    if (left_sibling && left_sibling->slotuse > min_leaf_keys()) {
+        // Move last key from left sibling to beginning of leaf
+        for (int i = leaf->slotuse; i > 0; i--) {
+            leaf->keys[i] = leaf->keys[i - 1];
+            leaf->values[i] = leaf->values[i - 1];
+        }
+        leaf->keys[0] = left_sibling->keys[left_sibling->slotuse - 1];
+        leaf->values[0] = left_sibling->values[left_sibling->slotuse - 1];
+        leaf->slotuse++;
+        left_sibling->slotuse--;
+        
+        // Update parent separator key
+        parent->slotkey[child_idx - 1] = left_sibling->keys[left_sibling->slotuse - 1];
+        
+        retrain_leaf_model(leaf);
+        retrain_leaf_model(left_sibling);
+        retrain_inner_model(parent);
+        return;
+    }
+    
+    // Try to borrow from right sibling
+    if (right_sibling && right_sibling->slotuse > min_leaf_keys()) {
+        // Move first key from right sibling to end of leaf
+        leaf->keys[leaf->slotuse] = right_sibling->keys[0];
+        leaf->values[leaf->slotuse] = right_sibling->values[0];
+        leaf->slotuse++;
+        
+        for (int i = 0; i < right_sibling->slotuse - 1; i++) {
+            right_sibling->keys[i] = right_sibling->keys[i + 1];
+            right_sibling->values[i] = right_sibling->values[i + 1];
+        }
+        right_sibling->slotuse--;
+        
+        // Update parent separator key
+        parent->slotkey[child_idx] = leaf->keys[leaf->slotuse - 1];
+        
+        retrain_leaf_model(leaf);
+        retrain_leaf_model(right_sibling);
+        retrain_inner_model(parent);
+        return;
+    }
+    
+    // Merge with left sibling
+    if (left_sibling) {
+        // Move all keys from leaf to left sibling
+        for (int i = 0; i < leaf->slotuse; i++) {
+            left_sibling->keys[left_sibling->slotuse + i] = leaf->keys[i];
+            left_sibling->values[left_sibling->slotuse + i] = leaf->values[i];
+        }
+        left_sibling->slotuse += leaf->slotuse;
+        
+        // Update linked list
+        left_sibling->next_leaf = leaf->next_leaf;
+        if (leaf->next_leaf) leaf->next_leaf->prev_leaf = left_sibling;
+        
+        // Remove separator and child pointer from parent
+        for (int i = child_idx - 1; i < parent->slotuse - 1; i++) {
+            parent->slotkey[i] = parent->slotkey[i + 1];
+            parent->childid[i + 1] = parent->childid[i + 2];
+        }
+        parent->slotuse--;
+        
+        retrain_leaf_model(left_sibling);
+        retrain_inner_model(parent);
+        
+        delete leaf;
+        return;
+    }
+    
+    // Merge with right sibling
+    if (right_sibling) {
+        // Move all keys from right sibling to leaf
+        for (int i = 0; i < right_sibling->slotuse; i++) {
+            leaf->keys[leaf->slotuse + i] = right_sibling->keys[i];
+            leaf->values[leaf->slotuse + i] = right_sibling->values[i];
+        }
+        leaf->slotuse += right_sibling->slotuse;
+        
+        // Update linked list
+        leaf->next_leaf = right_sibling->next_leaf;
+        if (right_sibling->next_leaf) right_sibling->next_leaf->prev_leaf = leaf;
+        
+        // Remove separator and child pointer from parent
+        for (int i = child_idx; i < parent->slotuse - 1; i++) {
+            parent->slotkey[i] = parent->slotkey[i + 1];
+            parent->childid[i + 1] = parent->childid[i + 2];
+        }
+        parent->slotuse--;
+        
+        retrain_leaf_model(leaf);
+        retrain_inner_model(parent);
+        
+        delete right_sibling;
+    }
+}
+
+// ------------------------------------------------------------------
+// Handle inner node underflow
+// ------------------------------------------------------------------
+void DATree::handle_inner_underflow(DAInnerNode* node, DAInnerNode* parent, int child_idx) {
+    if (!parent) return;
+    
+    DAInnerNode* left_sibling = nullptr;
+    DAInnerNode* right_sibling = nullptr;
+    
+    if (child_idx > 0) {
+        left_sibling = static_cast<DAInnerNode*>(parent->childid[child_idx - 1]);
+    }
+    if (child_idx < parent->slotuse) {
+        right_sibling = static_cast<DAInnerNode*>(parent->childid[child_idx + 1]);
+    }
+    
+    // Try to borrow from left sibling
+    if (left_sibling && left_sibling->slotuse > min_inner_keys()) {
+        // Move parent separator down, left sibling's last key up
+        for (int i = node->slotuse; i > 0; i--) {
+            node->slotkey[i] = node->slotkey[i - 1];
+            node->childid[i + 1] = node->childid[i];
+        }
+        node->childid[1] = node->childid[0];
+        
+        node->slotkey[0] = parent->slotkey[child_idx - 1];
+        node->childid[0] = left_sibling->childid[left_sibling->slotuse];
+        node->slotuse++;
+        
+        parent->slotkey[child_idx - 1] = left_sibling->slotkey[left_sibling->slotuse - 1];
+        left_sibling->slotuse--;
+        
+        retrain_inner_model(node);
+        retrain_inner_model(left_sibling);
+        retrain_inner_model(parent);
+        return;
+    }
+    
+    // Try to borrow from right sibling
+    if (right_sibling && right_sibling->slotuse > min_inner_keys()) {
+        node->slotkey[node->slotuse] = parent->slotkey[child_idx];
+        node->childid[node->slotuse + 1] = right_sibling->childid[0];
+        node->slotuse++;
+        
+        parent->slotkey[child_idx] = right_sibling->slotkey[0];
+        
+        for (int i = 0; i < right_sibling->slotuse - 1; i++) {
+            right_sibling->slotkey[i] = right_sibling->slotkey[i + 1];
+            right_sibling->childid[i] = right_sibling->childid[i + 1];
+        }
+        right_sibling->childid[right_sibling->slotuse - 1] = right_sibling->childid[right_sibling->slotuse];
+        right_sibling->slotuse--;
+        
+        retrain_inner_model(node);
+        retrain_inner_model(right_sibling);
+        retrain_inner_model(parent);
+        return;
+    }
+    
+    // Merge with left sibling
+    if (left_sibling) {
+        left_sibling->slotkey[left_sibling->slotuse] = parent->slotkey[child_idx - 1];
+        left_sibling->slotuse++;
+        
+        for (int i = 0; i < node->slotuse; i++) {
+            left_sibling->slotkey[left_sibling->slotuse + i] = node->slotkey[i];
+            left_sibling->childid[left_sibling->slotuse + i] = node->childid[i];
+        }
+        left_sibling->childid[left_sibling->slotuse + node->slotuse] = node->childid[node->slotuse];
+        left_sibling->slotuse += node->slotuse;
+        
+        for (int i = child_idx - 1; i < parent->slotuse - 1; i++) {
+            parent->slotkey[i] = parent->slotkey[i + 1];
+            parent->childid[i + 1] = parent->childid[i + 2];
+        }
+        parent->slotuse--;
+        
+        retrain_inner_model(left_sibling);
+        retrain_inner_model(parent);
+        
+        delete node;
+        return;
+    }
+    
+    // Merge with right sibling
+    if (right_sibling) {
+        node->slotkey[node->slotuse] = parent->slotkey[child_idx];
+        node->slotuse++;
+        
+        for (int i = 0; i < right_sibling->slotuse; i++) {
+            node->slotkey[node->slotuse + i] = right_sibling->slotkey[i];
+            node->childid[node->slotuse + i] = right_sibling->childid[i];
+        }
+        node->childid[node->slotuse + right_sibling->slotuse] = right_sibling->childid[right_sibling->slotuse];
+        node->slotuse += right_sibling->slotuse;
+        
+        for (int i = child_idx; i < parent->slotuse - 1; i++) {
+            parent->slotkey[i] = parent->slotkey[i + 1];
+            parent->childid[i + 1] = parent->childid[i + 2];
+        }
+        parent->slotuse--;
+        
+        retrain_inner_model(node);
+        retrain_inner_model(parent);
+        
+        delete right_sibling;
+    }
+}
+
+// ------------------------------------------------------------------
+// Recursive remove
+// ------------------------------------------------------------------
+DATree::RemoveResult DATree::remove_recursive(DANodeBase* node, uint64_t key,
+                                               DAInnerNode* parent, int child_idx) {
+    RemoveResult result = {false, false};
+    
+    if (node->level == 0) {
+        // Leaf node
+        DALeafNode* leaf = static_cast<DALeafNode*>(node);
+        
+        // Find the key
+        int pos = model_search(leaf->keys, leaf->slotuse, key, leaf->model, leaf->use_model);
+        
+        if (pos >= leaf->slotuse || leaf->keys[pos] != key) {
+            // Key not found
+            return result;
+        }
+        
+        result.found = true;
+        
+        // Remove the key by shifting
+        for (int i = pos; i < leaf->slotuse - 1; i++) {
+            leaf->keys[i] = leaf->keys[i + 1];
+            leaf->values[i] = leaf->values[i + 1];
+        }
+        leaf->slotuse--;
+        
+        // Retrain model
+        if (leaf->slotuse > 0) {
+            retrain_leaf_model(leaf);
+        }
+        
+        // Check for underflow (unless it's the root)
+        if (parent && leaf->slotuse < min_leaf_keys()) {
+            result.underflow = true;
+        }
+        
+        return result;
+    }
+    
+    // Inner node
+    DAInnerNode* inner = static_cast<DAInnerNode*>(node);
+    int slot;
+    if (inner->use_model && inner->slotuse > 0) {
+        int predicted = inner->model.predict(key);
+        predicted = std::max(0, std::min((int)inner->slotuse - 1, predicted));
+        
+        int lo = std::max(0, predicted - (int)inner->model.max_error);
+        int hi = std::min((int)inner->slotuse, predicted + (int)inner->model.max_error + 1);
+        
+        slot = lo;
+        while (slot < hi && inner->slotkey[slot] < key) slot++;
+        if (slot >= hi && hi < inner->slotuse) {
+            while (slot < inner->slotuse && inner->slotkey[slot] < key) slot++;
+        }
+    } else {
+        slot = binary_search_node(inner->slotkey, inner->slotuse, key);
+    }
+    
+    // Recurse
+    RemoveResult child_result = remove_recursive(inner->childid[slot], key, inner, slot);
+    
+    if (!child_result.found) {
+        return child_result;
+    }
+    
+    result.found = true;
+    
+    // Handle child underflow
+    if (child_result.underflow) {
+        if (inner->childid[slot]->level == 0) {
+            handle_leaf_underflow(static_cast<DALeafNode*>(inner->childid[slot]), inner, slot);
+        } else {
+            handle_inner_underflow(static_cast<DAInnerNode*>(inner->childid[slot]), inner, slot);
+        }
+    }
+    
+    // Check if this inner node now underflows
+    if (parent && inner->slotuse < min_inner_keys()) {
+        result.underflow = true;
+    }
+    
+    return result;
+}
+
+// ------------------------------------------------------------------
+// Public remove
+// ------------------------------------------------------------------
+bool DATree::remove(uint64_t key) {
+    if (!root_) return false;
+    
+    RemoveResult result = remove_recursive(root_, key, nullptr, 0);
+    
+    if (!result.found) return false;
+    
+    num_items_--;
+    
+    // Handle root becoming empty
+    if (root_->level > 0) {
+        DAInnerNode* root_inner = static_cast<DAInnerNode*>(root_);
+        if (root_inner->slotuse == 0) {
+            // Root has no keys, replace with its only child
+            DANodeBase* new_root = root_inner->childid[0];
+            root_inner->childid[0] = nullptr; // Prevent deletion of child
+            delete root_inner;
+            root_ = new_root;
+        }
+    } else if (root_->slotuse == 0) {
+        // Tree is now empty
+        delete static_cast<DALeafNode*>(root_);
+        root_ = nullptr;
+        first_leaf_ = nullptr;
+    }
+    
+    return true;
 }

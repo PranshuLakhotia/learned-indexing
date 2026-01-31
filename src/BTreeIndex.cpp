@@ -16,3 +16,12 @@ int64_t BTreeIndex::lookup(uint64_t key) const {
     auto it = tree.find(key);
     return (it != tree.end()) ? it->second : -1;
 }
+
+bool BTreeIndex::insert(uint64_t key, uint64_t value) {
+    auto result = tree.insert({key, value});
+    return result.second; // true if inserted, false if key already existed
+}
+
+bool BTreeIndex::remove(uint64_t key) {
+    return tree.erase(key) > 0;
+}

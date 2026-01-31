@@ -2,7 +2,7 @@
 
 ## 1. Abstract
 
-We present the **DA-Tree** (Distribution-Aware Tree), a B+ tree variant that replaces the binary search *inside* each node with a lightweight per-node linear model trained via ordinary least squares (OLS) regression. The B+ tree structure remains unchanged -- same nodes, same invariants, same traversal -- but the intra-node search becomes O(1) expected instead of O(log fan-out). We evaluate the DA-Tree on the SOSD benchmark dataset (200M Wikipedia timestamps) against standard binary search and a TLX B+ tree baseline, measuring build time, memory consumption, lookup latency (avg/p50/p99/max), and throughput across four workload types. The DA-Tree achieves 13--35% lower lookup latency versus the TLX B+ tree across workloads, while using 45% less memory and building 3.3x faster. A fan-out sweep demonstrates that the learned model shifts the optimal node size higher than traditional B+ trees, enabling shallower trees without per-node search cost penalty.
+We present the **DA-Tree** (Distribution-Aware Tree), a B+ tree variant that replaces the binary search *inside* each node with a lightweight per-node linear model trained via ordinary least squares (OLS) regression. The B+ tree structure remains unchanged -- same nodes, same invariants, same traversal -- but the intra-node search becomes O(1) expected (O(max_error) worst-case) instead of O(log fan-out). We evaluate the DA-Tree on the SOSD benchmark dataset (200M Wikipedia timestamps) against standard binary search and a TLX B+ tree baseline, measuring build time, memory consumption, lookup latency (avg/p50/p99/max), and throughput across four workload types. The DA-Tree achieves 13--35% lower lookup latency versus the TLX B+ tree across workloads, while using 45% less memory and building 3.3x faster. A fan-out sweep demonstrates that the learned model shifts the optimal node size higher than traditional B+ trees, enabling shallower trees without per-node search cost penalty.
 
 ---
 
@@ -30,7 +30,7 @@ All of the above approaches fall into one of two categories:
 The only work that touches intra-node search is the **Interpolation-friendly B-tree (IFB-tree)** by Hadian & Heinis (EDBT 2019), which uses interpolation (not learned models) within nodes. The IFB-tree authors explicitly noted the idea of per-node linear models but dismissed it due to memory overhead: *"even the simplest models (e.g. linear regression) requires keeping model parameters for each node in memory."*
 
 **Our contribution: we show that this overhead is negligible and the benefits are substantial.** A per-node OLS model adds only 17 bytes (two doubles + one uint8_t for max_error) per node, yet it:
-- Reduces expected intra-node search from O(log n) to O(1)
+- Reduces expected intra-node search from O(log n) to O(1) with O(max_error) sequential scan
 - Enables speculative prefetching (impossible with binary search since the target child is unknown until search completes)
 - Shifts the optimal fan-out higher, allowing shallower trees
 
@@ -67,7 +67,7 @@ The `model_search` algorithm replaces binary search within a node:
 4. Scan outward from predicted within [lo, hi) to find first key >= target
 ```
 
-**Expected cost:** O(1). The scan covers at most `2 * max_error + 1` positions. With OLS regression on sorted data, the error is typically very small (avg 4.4 for 64-slot leaf nodes on Wikipedia timestamps).
+**Expected cost:** O(1) prediction + O(max_error) sequential correction. The scan covers at most `2 * max_error + 1` positions. With OLS regression on sorted data, the error is typically very small (avg 4.4 for 64-slot leaf nodes on Wikipedia timestamps).
 
 **Worst case:** Falls back to scanning the full bounded range. The adaptive fallback mechanism (Section 3.4) ensures nodes with high error use binary search instead.
 
@@ -364,7 +364,7 @@ make benchmark && ./benchmark.exe --lookups 1000000
 The DA-Tree demonstrates that per-node learned models are a practical and effective enhancement to B+ trees. By training a lightweight OLS linear model on each node's keys during bulk load:
 
 - **99.9% of nodes** achieve low enough error to use model-guided search
-- Intra-node search becomes O(1) expected instead of O(log fan-out)
+- Intra-node search becomes O(1) prediction + O(max_error) sequential correction instead of O(log fan-out) random-access comparisons
 - Speculative prefetching becomes possible (impossible with binary search)
 - The optimal fan-out shifts higher, enabling shallower trees
 - Lookup latency improves 13--35% across workloads vs. TLX B+ tree
