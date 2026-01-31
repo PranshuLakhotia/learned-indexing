@@ -1,14 +1,36 @@
-# Compiled Executables
+# =========================
+# Compiled executables
+# =========================
 *.exe
+benchmark.exe
+quick_test.exe
 
+# =========================
 # Build artifacts
+# =========================
 *.o
 *.obj
+build/
+bin/
 
-# Local environment / IDE
+# =========================
+# OS junk
+# =========================
+.DS_Store
+
+# =========================
+# Local / private markdown notes
+# =========================
+CLAUDE.md
+novelity.md
+
+# =========================
+# IDE / editor files
+# =========================
 .vscode/
 .idea/
 
-# Large datasets
-./data
-data/*
+# =========================
+# Large datasets (keep local)
+# =========================
+data/
