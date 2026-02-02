@@ -182,7 +182,10 @@ int main(int argc, char* argv[]) {
         cout << "  Leaf nodes w/ model:  " << stats.leaf_nodes_with_model 
              << "/" << stats.leaf_nodes_total << endl;
         cout << "  Avg max_error: " << stats.avg_inner_max_error << " inner, "
-             << stats.avg_leaf_max_error << " leaf" << endl << endl;
+             << stats.avg_leaf_max_error << " leaf" << endl;
+        // Phase 6: Enhanced reporting
+        cout << "  Lazy stats:    " << stats.lazy_skipped_retrains << " skipped, " << stats.eager_retrains << " forced" << endl;
+        cout << "  Avg hist error:" << stats.avg_leaf_histogram_error << " (buckets)" << endl << endl;
         
         // Delete test
         DATree datree_delete;

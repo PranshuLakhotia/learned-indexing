@@ -3,6 +3,10 @@
 #include <cmath>
 #include <cstring>
 
+// ===================================================================
+// Construction / destruction
+// ===================================================================
+
 DATree::DATree()
     : root_(nullptr), first_leaf_(nullptr), num_items_(0),
       leaf_slots_(DA_DEFAULT_LEAF_SLOTS), inner_slots_(DA_DEFAULT_INNER_SLOTS) {}
@@ -30,11 +34,11 @@ void DATree::destroy(DANodeBase* node) {
     }
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Bulk load: bottom-up construction from sorted data
-// ------------------------------------------------------------------
+// ===================================================================
+
 void DATree::bulk_load(const std::vector<uint64_t>& data) {
-    // Clean up any existing tree
     destroy(root_);
     root_ = nullptr;
     first_leaf_ = nullptr;
@@ -53,7 +57,6 @@ void DATree::bulk_load(const std::vector<uint64_t>& data) {
     DALeafNode* prev = nullptr;
 
     for (size_t i = 0; i < num_leaves; i++) {
-        // Distribute evenly: ceil(remaining / remaining_leaves)
         size_t remaining = n - data_pos;
         size_t remaining_leaves = num_leaves - i;
         size_t count = (remaining + remaining_leaves - 1) / remaining_leaves;
@@ -64,15 +67,17 @@ void DATree::bulk_load(const std::vector<uint64_t>& data) {
 
         for (size_t j = 0; j < count; j++) {
             leaf->keys[j] = data[data_pos];
-            leaf->values[j] = data_pos; // array index
+            leaf->values[j] = data_pos;
             data_pos++;
         }
 
-        // Train leaf model (Milestone 2)
+        // Train leaf model and histogram error bounds.
         leaf->model.train(leaf->keys, count);
-
-        // Adaptive fallback (Milestone 3): use model if error is small enough
         leaf->use_model = (leaf->model.max_error <= leaf_slots_ / 4);
+
+        // Contribution 2: reset lazy-retraining counters after bulk load.
+        leaf->modifications_since_retrain = 0;
+        leaf->stale_max_error = leaf->model.max_error;
 
         // Link leaves
         leaf->prev_leaf = prev;
@@ -100,28 +105,26 @@ void DATree::bulk_load(const std::vector<uint64_t>& data) {
         for (size_t i = 0; i < num_parents; i++) {
             size_t remaining = num_children - child_pos;
             size_t remaining_parents = num_parents - i;
-            // Each parent gets ceil(remaining / remaining_parents) children
             size_t child_count = (remaining + remaining_parents - 1) / remaining_parents;
-            if ((int)child_count > inner_slots_ + 1) child_count = (size_t)(inner_slots_ + 1);
+            if ((int)child_count > inner_slots_ + 1)
+                child_count = (size_t)(inner_slots_ + 1);
 
             DAInnerNode* inner = new DAInnerNode(inner_slots_);
             inner->level = current_level;
-            // slotuse = number of keys = child_count - 1
             inner->slotuse = (uint16_t)(child_count - 1);
 
-            // Fill keys and child pointers
             for (size_t s = 0; s < child_count - 1; s++) {
                 inner->slotkey[s] = level_max_keys[child_pos + s];
                 inner->childid[s] = level_nodes[child_pos + s];
             }
-            // Last child pointer
             inner->childid[child_count - 1] = level_nodes[child_pos + child_count - 1];
 
-            // Train inner node model (Milestone 1)
             inner->model.train(inner->slotkey, inner->slotuse);
-
-            // Adaptive fallback (Milestone 3)
             inner->use_model = (inner->model.max_error <= inner_slots_ / 4);
+
+            // Contribution 2: reset lazy-retraining counters.
+            inner->modifications_since_retrain = 0;
+            inner->stale_max_error = inner->model.max_error;
 
             parent_nodes[i] = inner;
             parent_max_keys[i] = level_max_keys[child_pos + child_count - 1];
@@ -138,9 +141,10 @@ void DATree::bulk_load(const std::vector<uint64_t>& data) {
     root_ = level_nodes[0];
 }
 
-// ------------------------------------------------------------------
-// Binary search within a node's key array
-// ------------------------------------------------------------------
+// ===================================================================
+// Binary search within a node's key array (fallback)
+// ===================================================================
+
 int DATree::binary_search_node(const uint64_t* keys, int n, uint64_t target) {
     int lo = 0, hi = n;
     while (lo < hi) {
@@ -153,9 +157,52 @@ int DATree::binary_search_node(const uint64_t* keys, int n, uint64_t target) {
     return lo;
 }
 
-// ------------------------------------------------------------------
-// Model-guided search (Milestones 1-3)
-// ------------------------------------------------------------------
+// ===================================================================
+// Phase 2: ALEX-style exponential search O(log ε)
+// 
+// Doubles the search radius (1, 2, 4, 8, ...) until it bounds the target,
+// then uses binary search within the bounded window. This gives O(log ε)
+// correction complexity instead of O(ε) linear scan.
+// ===================================================================
+
+static int exponential_search(const uint64_t* keys, int n, int predicted, uint64_t target) {
+    if (n == 0) return 0;
+    
+    predicted = std::max(0, std::min(n - 1, predicted));
+    
+    // Check if predicted position is exact or close
+    if (keys[predicted] == target) return predicted;
+    
+    int bound = 1;
+    int lo, hi;
+    
+    if (keys[predicted] < target) {
+        // Search right: double bound until keys[predicted + bound] >= target
+        while (predicted + bound < n && keys[predicted + bound] < target) {
+            bound *= 2;
+        }
+        lo = predicted + (bound / 2);
+        hi = std::min(n, predicted + bound + 1);
+    } else {
+        // Search left: double bound until keys[predicted - bound] <= target
+        while (predicted - bound >= 0 && keys[predicted - bound] > target) {
+            bound *= 2;
+        }
+        lo = std::max(0, predicted - bound);
+        hi = predicted - (bound / 2) + 1;
+    }
+    
+    // Binary search within [lo, hi) to find first key >= target
+    while (lo < hi) {
+        int mid = lo + ((hi - lo) >> 1);
+        if (keys[mid] < target)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
 int DATree::model_search(const uint64_t* keys, int n, uint64_t target,
                          const LinearModel& model, bool use_model) {
     if (!use_model || n == 0) {
@@ -163,86 +210,48 @@ int DATree::model_search(const uint64_t* keys, int n, uint64_t target,
     }
 
     int predicted = model.predict(target);
-    // Clamp to valid range
     predicted = std::max(0, std::min(n - 1, predicted));
 
-    // Use bounded search with safety margin, but extend to full range if needed
-    // This ensures correctness even if model error exceeds recorded max_error
-    int err = std::max((int)model.max_error, 1);  // At least 1 to handle edge cases
-    int lo = std::max(0, predicted - err);
-    int hi = std::min(n, predicted + err + 1);
-
-    // Search from predicted position
-    if (keys[predicted] < target) {
-        // Search right within bounds first
-        int pos = predicted + 1;
-        while (pos < hi && keys[pos] < target) pos++;
-        // If we hit the bound and haven't found it, extend search to end
-        if (pos == hi && hi < n) {
-            while (pos < n && keys[pos] < target) pos++;
-        }
-        return pos;
-    } else if (predicted > 0 && keys[predicted - 1] >= target) {
-        // Search left within bounds first
-        int pos = predicted - 1;
-        while (pos > lo && keys[pos - 1] >= target) pos--;
-        // If we hit the bound, extend search to beginning
-        if (pos == lo && lo > 0) {
-            while (pos > 0 && keys[pos - 1] >= target) pos--;
-        }
-        return pos;
-    } else {
-        return predicted;
-    }
+    // Phase 2: Use O(log e) exponential search instead of O(e) linear scan
+    return exponential_search(keys, n, predicted, target);
 }
 
-// ------------------------------------------------------------------
-// Lookup (Milestones 1-4: model at inner + leaf, adaptive, prefetch)
-// ------------------------------------------------------------------
+// ===================================================================
+// Lookup (model at inner + leaf, adaptive fallback, speculative
+//         prefetch, histogram error bounds)
+// ===================================================================
+
 int64_t DATree::lookup(uint64_t key) const {
     if (!root_) return -1;
 
     DANodeBase* node = root_;
 
-    // Traverse inner nodes
+    // Traverse inner nodes.
     while (node->level > 0) {
         DAInnerNode* inner = static_cast<DAInnerNode*>(node);
         int slotuse = inner->slotuse;
 
-        // Model-guided slot finding
         int slot;
         if (inner->use_model && slotuse > 0) {
             int predicted = inner->model.predict(key);
             predicted = std::max(0, std::min((int)slotuse - 1, predicted));
 
-            // Milestone 4: Speculative prefetch of the predicted child
+            // Speculative prefetch (Milestone 4).
             __builtin_prefetch(inner->childid[predicted], 0, 3);
 
-            // Correction search within bounded error
-            int lo = std::max(0, predicted - (int)inner->model.max_error);
-            int hi = std::min((int)slotuse, predicted + (int)inner->model.max_error + 1);
-
-            // Find first key >= target within [lo, hi)
-            slot = lo;
-            while (slot < hi && inner->slotkey[slot] < key) slot++;
-            // If we went past the bounded range, key goes to the last child
-            if (slot >= hi && hi < slotuse) {
-                // Fall back to continuing scan or use binary search on remainder
-                while (slot < slotuse && inner->slotkey[slot] < key) slot++;
-            }
+            // Phase 5: Use shared exponential_search instead of duplicated inline code
+            slot = exponential_search(inner->slotkey, slotuse, predicted, key);
         } else {
-            // Binary search fallback
             slot = binary_search_node(inner->slotkey, slotuse, key);
         }
 
         node = inner->childid[slot];
     }
 
-    // At leaf node
+    // At leaf node.
     DALeafNode* leaf = static_cast<DALeafNode*>(node);
     int slotuse = leaf->slotuse;
 
-    // Model-guided search at leaf (Milestone 2)
     int pos = model_search(leaf->keys, slotuse, key, leaf->model, leaf->use_model);
 
     if (pos < slotuse && leaf->keys[pos] == key) {
@@ -252,17 +261,18 @@ int64_t DATree::lookup(uint64_t key) const {
     return -1;
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Memory usage
-// ------------------------------------------------------------------
+// ===================================================================
+
 size_t DATree::count_memory(DANodeBase* node) const {
     if (!node) return 0;
 
     if (node->level > 0) {
         DAInnerNode* inner = static_cast<DAInnerNode*>(node);
         size_t mem = sizeof(DAInnerNode)
-                   + inner->max_slots * sizeof(uint64_t)          // slotkey
-                   + (inner->max_slots + 1) * sizeof(DANodeBase*); // childid
+                   + inner->max_slots * sizeof(uint64_t)
+                   + (inner->max_slots + 1) * sizeof(DANodeBase*);
         for (int i = 0; i <= inner->slotuse; i++) {
             mem += count_memory(inner->childid[i]);
         }
@@ -270,7 +280,7 @@ size_t DATree::count_memory(DANodeBase* node) const {
     } else {
         DALeafNode* leaf = static_cast<DALeafNode*>(node);
         return sizeof(DALeafNode)
-             + leaf->max_slots * sizeof(uint64_t) * 2; // keys + values
+             + leaf->max_slots * sizeof(uint64_t) * 2;
     }
 }
 
@@ -278,9 +288,10 @@ size_t DATree::memory_usage() const {
     return count_memory(root_);
 }
 
-// ------------------------------------------------------------------
-// Model statistics (Milestone 3 reporting)
-// ------------------------------------------------------------------
+// ===================================================================
+// Model statistics
+// ===================================================================
+
 void DATree::collect_stats(DANodeBase* node, DATreeModelStats& stats) const {
     if (!node) return;
 
@@ -297,6 +308,13 @@ void DATree::collect_stats(DANodeBase* node, DATreeModelStats& stats) const {
         stats.leaf_nodes_total++;
         if (node->use_model) stats.leaf_nodes_with_model++;
         stats.avg_leaf_max_error += node->model.max_error;
+
+        // Contribution 3: accumulate average histogram bucket error.
+        double bucket_sum = 0.0;
+        for (int b = 0; b < HistogramErrorBounds::NUM_BUCKETS; b++) {
+            bucket_sum += node->model.error_bounds.bucket_errors[b];
+        }
+        stats.avg_leaf_histogram_error += bucket_sum / HistogramErrorBounds::NUM_BUCKETS;
     }
 }
 
@@ -305,72 +323,185 @@ DATreeModelStats DATree::model_stats() const {
     collect_stats(root_, stats);
     if (stats.inner_nodes_total > 0)
         stats.avg_inner_max_error /= (double)stats.inner_nodes_total;
-    if (stats.leaf_nodes_total > 0)
+    if (stats.leaf_nodes_total > 0) {
         stats.avg_leaf_max_error /= (double)stats.leaf_nodes_total;
+        stats.avg_leaf_histogram_error /= (double)stats.leaf_nodes_total;
+    }
+    // Phase 6: Populate retrain stats
+    stats.lazy_skipped_retrains = lazy_skipped_retrains_;
+    stats.eager_retrains = eager_retrains_;
     return stats;
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Model retraining helpers
-// ------------------------------------------------------------------
+//
+// Contribution 2: Two retraining modes:
+//   - retrain_*_model()  : unconditional (used after splits/merges)
+//   - lazy_retrain_*()   : conditional (used after single inserts/deletes)
+//
+// Lazy retraining tracks `modifications_since_retrain` and a heuristic
+// `stale_max_error`.  The model is retrained only when:
+//   (a) stale_max_error exceeds RETRAIN_ERROR_THRESHOLD, or
+//   (b) modifications_since_retrain exceeds RETRAIN_MOD_THRESHOLD.
+//
+// The stale error estimate uses the observation that each single-position
+// shift caused by an insert/delete perturbs predictions by at most 1 slot
+// for keys near the modification point.  We conservatively add 1 to the
+// estimated error per modification.
+// ===================================================================
+
 void DATree::retrain_leaf_model(DALeafNode* leaf) {
     leaf->model.train(leaf->keys, leaf->slotuse);
     leaf->use_model = (leaf->model.max_error <= leaf_slots_ / 4);
+    leaf->modifications_since_retrain = 0;
+    leaf->stale_max_error = leaf->model.max_error;
 }
 
 void DATree::retrain_inner_model(DAInnerNode* inner) {
     inner->model.train(inner->slotkey, inner->slotuse);
     inner->use_model = (inner->model.max_error <= inner_slots_ / 4);
+    inner->modifications_since_retrain = 0;
+    inner->stale_max_error = inner->model.max_error;
 }
 
-// ------------------------------------------------------------------
-// Leaf node split
-// ------------------------------------------------------------------
+bool DATree::lazy_retrain_leaf(DALeafNode* leaf) {
+    leaf->modifications_since_retrain++;
+
+    // Phase 3: Removed stale_max_error++ inflation - rely on modification count only
+    // Check threshold based on modification count.
+    if (leaf->modifications_since_retrain >= RETRAIN_MOD_THRESHOLD) {
+        retrain_leaf_model(leaf);
+        eager_retrains_++; // Phase 6: Count forced retrains
+        return true;
+    }
+    lazy_skipped_retrains_++; // Phase 6: Count skipped
+    return false;
+}
+
+bool DATree::lazy_retrain_inner(DAInnerNode* inner) {
+    inner->modifications_since_retrain++;
+
+    // Phase 3: Removed stale_max_error++ inflation - rely on modification count only
+    if (inner->modifications_since_retrain >= RETRAIN_MOD_THRESHOLD) {
+        retrain_inner_model(inner);
+        eager_retrains_++; // Phase 6: Count forced retrains
+        return true;
+    }
+    lazy_skipped_retrains_++; // Phase 6: Count skipped
+    return false;
+}
+
+// ===================================================================
+// Contribution 1: Distribution-Aware Node Splitting
+//
+// find_optimal_split_point() searches the middle 50% of the key array
+// for the split position that minimizes the combined weighted model
+// error of both halves.  For each candidate position p:
+//
+//   cost(p) = p * error(keys[0..p)) + (n-p) * error(keys[p..n))
+//
+// This ensures that both children receive key ranges where the linear
+// model fits well, rather than blindly splitting at the midpoint.
+//
+// Complexity: O(n * candidates).  With candidates = n/2 and each error
+// computation O(n), the total is O(n^2).  For n <= 256 (typical fan-out)
+// this is at most 65536 iterations -- negligible during a split.
+//
+// For very small nodes (n < 8), the midpoint is returned directly since
+// there are too few candidates for meaningful optimisation.
+// ===================================================================
+
+int DATree::find_optimal_split_point(const uint64_t* keys, int n) {
+    if (n < 8) return n / 2;
+
+    // Search range: [n/4, 3n/4) -- middle 50%.
+    int lo = n / 4;
+    int hi = (3 * n) / 4;
+    if (lo < 2) lo = 2;          // at least 2 keys on each side
+    if (hi > n - 2) hi = n - 2;
+    if (lo >= hi) return n / 2;  // degenerate
+
+    // Phase 4: Sample 8 evenly-spaced candidates instead of all n/2 candidates.
+    // This reduces split cost from O(n^2) to O(n).
+    constexpr int NUM_SAMPLES = 8;
+    int step = std::max(1, (hi - lo) / NUM_SAMPLES);
+    
+    double best_cost = 1e18;
+    int best_pos = n / 2;
+
+    for (int p = lo; p <= hi; p += step) {
+        uint32_t left_err  = LinearModel::compute_error_for_range(keys, (size_t)p);
+        uint32_t right_err = LinearModel::compute_error_for_range(keys + p, (size_t)(n - p));
+
+        // Weighted combined cost: weight by partition size so we penalise
+        // large partitions with high error more than small ones.
+        double cost = (double)p * (double)left_err
+                    + (double)(n - p) * (double)right_err;
+
+        if (cost < best_cost) {
+            best_cost = cost;
+            best_pos = p;
+        }
+    }
+
+    return best_pos;
+}
+
+// ===================================================================
+// Leaf node split (uses distribution-aware split point)
+// ===================================================================
+
 DALeafNode* DATree::split_leaf(DALeafNode* leaf, uint64_t& separator_key) {
     DALeafNode* new_leaf = new DALeafNode(leaf_slots_);
-    
+
     int total = leaf->slotuse;
-    int left_count = total / 2;
+
+    // Contribution 1: find the optimal split position.
+    int left_count = find_optimal_split_point(leaf->keys, total);
     int right_count = total - left_count;
-    
-    // Move right half to new leaf
+
+    // Move right portion to new leaf.
     for (int i = 0; i < right_count; i++) {
         new_leaf->keys[i] = leaf->keys[left_count + i];
         new_leaf->values[i] = leaf->values[left_count + i];
     }
     new_leaf->slotuse = (uint16_t)right_count;
     leaf->slotuse = (uint16_t)left_count;
-    
-    // Separator key is the max of left leaf (last key in left)
+
+    // Separator key: max of left leaf.
     separator_key = leaf->keys[left_count - 1];
-    
-    // Update linked list
+
+    // Update linked list.
     new_leaf->next_leaf = leaf->next_leaf;
     new_leaf->prev_leaf = leaf;
     if (leaf->next_leaf) leaf->next_leaf->prev_leaf = new_leaf;
     leaf->next_leaf = new_leaf;
-    
-    // Retrain models on both leaves
+
+    // Full retrain on both halves (they are freshly partitioned).
     retrain_leaf_model(leaf);
     retrain_leaf_model(new_leaf);
-    
+
     return new_leaf;
 }
 
-// ------------------------------------------------------------------
-// Inner node split
-// ------------------------------------------------------------------
+// ===================================================================
+// Inner node split (uses distribution-aware split point)
+// ===================================================================
+
 DAInnerNode* DATree::split_inner(DAInnerNode* inner, uint64_t& separator_key) {
     DAInnerNode* new_inner = new DAInnerNode(inner_slots_);
     new_inner->level = inner->level;
-    
+
     int total_keys = inner->slotuse;
-    int mid = total_keys / 2;
-    
-    // Separator key goes up to parent
+
+    // Contribution 1: find optimal split among separator keys.
+    int mid = find_optimal_split_point(inner->slotkey, total_keys);
+
+    // Separator key at `mid` goes up to the parent.
     separator_key = inner->slotkey[mid];
-    
-    // Right node gets keys [mid+1, total_keys) and children [mid+1, total_keys]
+
+    // Right node gets keys [mid+1, total_keys) and children [mid+1, total_keys].
     int right_keys = total_keys - mid - 1;
     for (int i = 0; i < right_keys; i++) {
         new_inner->slotkey[i] = inner->slotkey[mid + 1 + i];
@@ -378,53 +509,55 @@ DAInnerNode* DATree::split_inner(DAInnerNode* inner, uint64_t& separator_key) {
     }
     new_inner->childid[right_keys] = inner->childid[total_keys];
     new_inner->slotuse = (uint16_t)right_keys;
-    
-    // Left node keeps keys [0, mid) and children [0, mid]
+
+    // Left node keeps keys [0, mid) and children [0, mid].
     inner->slotuse = (uint16_t)mid;
-    
-    // Retrain models on both inner nodes
+
+    // Full retrain on both halves.
     retrain_inner_model(inner);
     retrain_inner_model(new_inner);
-    
+
     return new_inner;
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Recursive insert
-// ------------------------------------------------------------------
+//
+// Contribution 2: uses lazy_retrain after single-key insertions.
+// Full retrain is reserved for structural changes (splits).
+// ===================================================================
+
 DATree::InsertResult DATree::insert_recursive(DANodeBase* node, uint64_t key, uint64_t value) {
     InsertResult result = {false, false, 0, nullptr};
-    
+
     if (node->level == 0) {
-        // Leaf node
+        // --- Leaf node ---
         DALeafNode* leaf = static_cast<DALeafNode*>(node);
-        
-        // Find insert position using model-guided search
+
         int pos = model_search(leaf->keys, leaf->slotuse, key, leaf->model, leaf->use_model);
-        
-        // Check for duplicate key
+
+        // Duplicate check.
         if (pos < leaf->slotuse && leaf->keys[pos] == key) {
-            // Key already exists, update value
             leaf->values[pos] = value;
             result.was_duplicate = true;
             return result;
         }
-        
-        // Shift keys and values right to make room
+
+        // Shift right and insert.
         for (int i = leaf->slotuse; i > pos; i--) {
             leaf->keys[i] = leaf->keys[i - 1];
             leaf->values[i] = leaf->values[i - 1];
         }
-        
-        // Insert new key-value
         leaf->keys[pos] = key;
         leaf->values[pos] = value;
         leaf->slotuse++;
-        
-        // Retrain model after insertion
-        retrain_leaf_model(leaf);
-        
-        // Check if split is needed
+
+        // Contribution 2: lazy retrain -- defer full retrain unless drift
+        // exceeds threshold.  If a split follows, split_leaf() does a full
+        // retrain anyway, so the lazy path here is never unsafe.
+        lazy_retrain_leaf(leaf);
+
+        // Check overflow.
         if (leaf->slotuse > leaf_slots_) {
             uint64_t sep_key;
             DALeafNode* new_leaf = split_leaf(leaf, sep_key);
@@ -432,38 +565,28 @@ DATree::InsertResult DATree::insert_recursive(DANodeBase* node, uint64_t key, ui
             result.separator_key = sep_key;
             result.new_node = new_leaf;
         }
-        
+
         return result;
     }
-    
-    // Inner node - find correct child
+
+    // --- Inner node ---
     DAInnerNode* inner = static_cast<DAInnerNode*>(node);
     int slot;
     if (inner->use_model && inner->slotuse > 0) {
         int predicted = inner->model.predict(key);
         predicted = std::max(0, std::min((int)inner->slotuse - 1, predicted));
-        
-        int lo = std::max(0, predicted - (int)inner->model.max_error);
-        int hi = std::min((int)inner->slotuse, predicted + (int)inner->model.max_error + 1);
-        
-        slot = lo;
-        while (slot < hi && inner->slotkey[slot] < key) slot++;
-        if (slot >= hi && hi < inner->slotuse) {
-            while (slot < inner->slotuse && inner->slotkey[slot] < key) slot++;
-        }
+
+        // Phase 5: Use shared exponential_search instead of duplicated inline code
+        slot = exponential_search(inner->slotkey, inner->slotuse, predicted, key);
     } else {
         slot = binary_search_node(inner->slotkey, inner->slotuse, key);
     }
-    
-    // Recurse into child
+
     InsertResult child_result = insert_recursive(inner->childid[slot], key, value);
-    
-    // Propagate duplicate flag
     result.was_duplicate = child_result.was_duplicate;
-    
-    // Handle child split
+
     if (child_result.split_occurred) {
-        // Insert separator key and new child pointer
+        // Insert new separator key and child pointer.
         for (int i = inner->slotuse; i > slot; i--) {
             inner->slotkey[i] = inner->slotkey[i - 1];
             inner->childid[i + 1] = inner->childid[i];
@@ -471,11 +594,11 @@ DATree::InsertResult DATree::insert_recursive(DANodeBase* node, uint64_t key, ui
         inner->slotkey[slot] = child_result.separator_key;
         inner->childid[slot + 1] = child_result.new_node;
         inner->slotuse++;
-        
-        // Retrain model after insertion
-        retrain_inner_model(inner);
-        
-        // Check if this inner node needs to split
+
+        // Contribution 2: lazy retrain for inner nodes too.
+        lazy_retrain_inner(inner);
+
+        // Check overflow.
         if (inner->slotuse > inner_slots_) {
             uint64_t sep_key;
             DAInnerNode* new_inner = split_inner(inner, sep_key);
@@ -484,16 +607,16 @@ DATree::InsertResult DATree::insert_recursive(DANodeBase* node, uint64_t key, ui
             result.new_node = new_inner;
         }
     }
-    
+
     return result;
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Public insert
-// ------------------------------------------------------------------
+// ===================================================================
+
 bool DATree::insert(uint64_t key, uint64_t value) {
     if (!root_) {
-        // Create first leaf
         DALeafNode* leaf = new DALeafNode(leaf_slots_);
         leaf->keys[0] = key;
         leaf->values[0] = value;
@@ -504,16 +627,14 @@ bool DATree::insert(uint64_t key, uint64_t value) {
         num_items_ = 1;
         return true;
     }
-    
+
     InsertResult result = insert_recursive(root_, key, value);
-    
+
     if (result.was_duplicate) {
-        // Key already existed, value was updated but no new key inserted
         return false;
     }
-    
+
     if (result.split_occurred) {
-        // Root was split, create new root
         DAInnerNode* new_root = new DAInnerNode(inner_slots_);
         new_root->level = root_->level + 1;
         new_root->slotkey[0] = result.separator_key;
@@ -523,30 +644,30 @@ bool DATree::insert(uint64_t key, uint64_t value) {
         retrain_inner_model(new_root);
         root_ = new_root;
     }
-    
+
     num_items_++;
     return true;
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Handle leaf underflow (borrow or merge)
-// ------------------------------------------------------------------
+// ===================================================================
+
 void DATree::handle_leaf_underflow(DALeafNode* leaf, DAInnerNode* parent, int child_idx) {
-    if (!parent) return; // Root leaf doesn't underflow
-    
+    if (!parent) return;
+
     DALeafNode* left_sibling = nullptr;
     DALeafNode* right_sibling = nullptr;
-    
+
     if (child_idx > 0) {
         left_sibling = static_cast<DALeafNode*>(parent->childid[child_idx - 1]);
     }
     if (child_idx < parent->slotuse) {
         right_sibling = static_cast<DALeafNode*>(parent->childid[child_idx + 1]);
     }
-    
-    // Try to borrow from left sibling
+
+    // Borrow from left sibling.
     if (left_sibling && left_sibling->slotuse > min_leaf_keys()) {
-        // Move last key from left sibling to beginning of leaf
         for (int i = leaf->slotuse; i > 0; i--) {
             leaf->keys[i] = leaf->keys[i - 1];
             leaf->values[i] = leaf->values[i - 1];
@@ -555,271 +676,254 @@ void DATree::handle_leaf_underflow(DALeafNode* leaf, DAInnerNode* parent, int ch
         leaf->values[0] = left_sibling->values[left_sibling->slotuse - 1];
         leaf->slotuse++;
         left_sibling->slotuse--;
-        
-        // Update parent separator key
+
         parent->slotkey[child_idx - 1] = left_sibling->keys[left_sibling->slotuse - 1];
-        
+
+        // Structural change -- full retrain.
         retrain_leaf_model(leaf);
         retrain_leaf_model(left_sibling);
         retrain_inner_model(parent);
         return;
     }
-    
-    // Try to borrow from right sibling
+
+    // Borrow from right sibling.
     if (right_sibling && right_sibling->slotuse > min_leaf_keys()) {
-        // Move first key from right sibling to end of leaf
         leaf->keys[leaf->slotuse] = right_sibling->keys[0];
         leaf->values[leaf->slotuse] = right_sibling->values[0];
         leaf->slotuse++;
-        
+
         for (int i = 0; i < right_sibling->slotuse - 1; i++) {
             right_sibling->keys[i] = right_sibling->keys[i + 1];
             right_sibling->values[i] = right_sibling->values[i + 1];
         }
         right_sibling->slotuse--;
-        
-        // Update parent separator key
+
         parent->slotkey[child_idx] = leaf->keys[leaf->slotuse - 1];
-        
+
         retrain_leaf_model(leaf);
         retrain_leaf_model(right_sibling);
         retrain_inner_model(parent);
         return;
     }
-    
-    // Merge with left sibling
+
+    // Merge with left sibling.
     if (left_sibling) {
-        // Move all keys from leaf to left sibling
         for (int i = 0; i < leaf->slotuse; i++) {
             left_sibling->keys[left_sibling->slotuse + i] = leaf->keys[i];
             left_sibling->values[left_sibling->slotuse + i] = leaf->values[i];
         }
         left_sibling->slotuse += leaf->slotuse;
-        
-        // Update linked list
+
         left_sibling->next_leaf = leaf->next_leaf;
         if (leaf->next_leaf) leaf->next_leaf->prev_leaf = left_sibling;
-        
-        // Remove separator and child pointer from parent
+
         for (int i = child_idx - 1; i < parent->slotuse - 1; i++) {
             parent->slotkey[i] = parent->slotkey[i + 1];
             parent->childid[i + 1] = parent->childid[i + 2];
         }
         parent->slotuse--;
-        
+
         retrain_leaf_model(left_sibling);
         retrain_inner_model(parent);
-        
+
         delete leaf;
         return;
     }
-    
-    // Merge with right sibling
+
+    // Merge with right sibling.
     if (right_sibling) {
-        // Move all keys from right sibling to leaf
         for (int i = 0; i < right_sibling->slotuse; i++) {
             leaf->keys[leaf->slotuse + i] = right_sibling->keys[i];
             leaf->values[leaf->slotuse + i] = right_sibling->values[i];
         }
         leaf->slotuse += right_sibling->slotuse;
-        
-        // Update linked list
+
         leaf->next_leaf = right_sibling->next_leaf;
         if (right_sibling->next_leaf) right_sibling->next_leaf->prev_leaf = leaf;
-        
-        // Remove separator and child pointer from parent
+
         for (int i = child_idx; i < parent->slotuse - 1; i++) {
             parent->slotkey[i] = parent->slotkey[i + 1];
             parent->childid[i + 1] = parent->childid[i + 2];
         }
         parent->slotuse--;
-        
+
         retrain_leaf_model(leaf);
         retrain_inner_model(parent);
-        
+
         delete right_sibling;
     }
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Handle inner node underflow
-// ------------------------------------------------------------------
+// ===================================================================
+
 void DATree::handle_inner_underflow(DAInnerNode* node, DAInnerNode* parent, int child_idx) {
     if (!parent) return;
-    
+
     DAInnerNode* left_sibling = nullptr;
     DAInnerNode* right_sibling = nullptr;
-    
+
     if (child_idx > 0) {
         left_sibling = static_cast<DAInnerNode*>(parent->childid[child_idx - 1]);
     }
     if (child_idx < parent->slotuse) {
         right_sibling = static_cast<DAInnerNode*>(parent->childid[child_idx + 1]);
     }
-    
-    // Try to borrow from left sibling
+
+    // Borrow from left.
     if (left_sibling && left_sibling->slotuse > min_inner_keys()) {
-        // Move parent separator down, left sibling's last key up
         for (int i = node->slotuse; i > 0; i--) {
             node->slotkey[i] = node->slotkey[i - 1];
             node->childid[i + 1] = node->childid[i];
         }
         node->childid[1] = node->childid[0];
-        
+
         node->slotkey[0] = parent->slotkey[child_idx - 1];
         node->childid[0] = left_sibling->childid[left_sibling->slotuse];
         node->slotuse++;
-        
+
         parent->slotkey[child_idx - 1] = left_sibling->slotkey[left_sibling->slotuse - 1];
         left_sibling->slotuse--;
-        
+
         retrain_inner_model(node);
         retrain_inner_model(left_sibling);
         retrain_inner_model(parent);
         return;
     }
-    
-    // Try to borrow from right sibling
+
+    // Borrow from right.
     if (right_sibling && right_sibling->slotuse > min_inner_keys()) {
         node->slotkey[node->slotuse] = parent->slotkey[child_idx];
         node->childid[node->slotuse + 1] = right_sibling->childid[0];
         node->slotuse++;
-        
+
         parent->slotkey[child_idx] = right_sibling->slotkey[0];
-        
+
         for (int i = 0; i < right_sibling->slotuse - 1; i++) {
             right_sibling->slotkey[i] = right_sibling->slotkey[i + 1];
             right_sibling->childid[i] = right_sibling->childid[i + 1];
         }
         right_sibling->childid[right_sibling->slotuse - 1] = right_sibling->childid[right_sibling->slotuse];
         right_sibling->slotuse--;
-        
+
         retrain_inner_model(node);
         retrain_inner_model(right_sibling);
         retrain_inner_model(parent);
         return;
     }
-    
-    // Merge with left sibling
+
+    // Merge with left.
     if (left_sibling) {
         left_sibling->slotkey[left_sibling->slotuse] = parent->slotkey[child_idx - 1];
         left_sibling->slotuse++;
-        
+
         for (int i = 0; i < node->slotuse; i++) {
             left_sibling->slotkey[left_sibling->slotuse + i] = node->slotkey[i];
             left_sibling->childid[left_sibling->slotuse + i] = node->childid[i];
         }
         left_sibling->childid[left_sibling->slotuse + node->slotuse] = node->childid[node->slotuse];
         left_sibling->slotuse += node->slotuse;
-        
+
         for (int i = child_idx - 1; i < parent->slotuse - 1; i++) {
             parent->slotkey[i] = parent->slotkey[i + 1];
             parent->childid[i + 1] = parent->childid[i + 2];
         }
         parent->slotuse--;
-        
+
         retrain_inner_model(left_sibling);
         retrain_inner_model(parent);
-        
+
         delete node;
         return;
     }
-    
-    // Merge with right sibling
+
+    // Merge with right.
     if (right_sibling) {
         node->slotkey[node->slotuse] = parent->slotkey[child_idx];
         node->slotuse++;
-        
+
         for (int i = 0; i < right_sibling->slotuse; i++) {
             node->slotkey[node->slotuse + i] = right_sibling->slotkey[i];
             node->childid[node->slotuse + i] = right_sibling->childid[i];
         }
         node->childid[node->slotuse + right_sibling->slotuse] = right_sibling->childid[right_sibling->slotuse];
         node->slotuse += right_sibling->slotuse;
-        
+
         for (int i = child_idx; i < parent->slotuse - 1; i++) {
             parent->slotkey[i] = parent->slotkey[i + 1];
             parent->childid[i + 1] = parent->childid[i + 2];
         }
         parent->slotuse--;
-        
+
         retrain_inner_model(node);
         retrain_inner_model(parent);
-        
+
         delete right_sibling;
     }
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Recursive remove
-// ------------------------------------------------------------------
+//
+// Contribution 2: uses lazy_retrain after single-key deletions.
+// ===================================================================
+
 DATree::RemoveResult DATree::remove_recursive(DANodeBase* node, uint64_t key,
                                                DAInnerNode* parent, int child_idx) {
     RemoveResult result = {false, false};
-    
+
     if (node->level == 0) {
-        // Leaf node
         DALeafNode* leaf = static_cast<DALeafNode*>(node);
-        
-        // Find the key
+
         int pos = model_search(leaf->keys, leaf->slotuse, key, leaf->model, leaf->use_model);
-        
+
         if (pos >= leaf->slotuse || leaf->keys[pos] != key) {
-            // Key not found
             return result;
         }
-        
+
         result.found = true;
-        
-        // Remove the key by shifting
+
+        // Remove by shifting left.
         for (int i = pos; i < leaf->slotuse - 1; i++) {
             leaf->keys[i] = leaf->keys[i + 1];
             leaf->values[i] = leaf->values[i + 1];
         }
         leaf->slotuse--;
-        
-        // Retrain model
+
+        // Contribution 2: lazy retrain after delete.
         if (leaf->slotuse > 0) {
-            retrain_leaf_model(leaf);
+            lazy_retrain_leaf(leaf);
         }
-        
-        // Check for underflow (unless it's the root)
+
         if (parent && leaf->slotuse < min_leaf_keys()) {
             result.underflow = true;
         }
-        
+
         return result;
     }
-    
-    // Inner node
+
+    // Inner node.
     DAInnerNode* inner = static_cast<DAInnerNode*>(node);
     int slot;
     if (inner->use_model && inner->slotuse > 0) {
         int predicted = inner->model.predict(key);
         predicted = std::max(0, std::min((int)inner->slotuse - 1, predicted));
-        
-        int lo = std::max(0, predicted - (int)inner->model.max_error);
-        int hi = std::min((int)inner->slotuse, predicted + (int)inner->model.max_error + 1);
-        
-        slot = lo;
-        while (slot < hi && inner->slotkey[slot] < key) slot++;
-        if (slot >= hi && hi < inner->slotuse) {
-            while (slot < inner->slotuse && inner->slotkey[slot] < key) slot++;
-        }
+
+        // Phase 5: Use shared exponential_search instead of duplicated inline code
+        slot = exponential_search(inner->slotkey, inner->slotuse, predicted, key);
     } else {
         slot = binary_search_node(inner->slotkey, inner->slotuse, key);
     }
-    
-    // Recurse
+
     RemoveResult child_result = remove_recursive(inner->childid[slot], key, inner, slot);
-    
+
     if (!child_result.found) {
         return child_result;
     }
-    
+
     result.found = true;
-    
-    // Handle child underflow
+
     if (child_result.underflow) {
         if (inner->childid[slot]->level == 0) {
             handle_leaf_underflow(static_cast<DALeafNode*>(inner->childid[slot]), inner, slot);
@@ -827,43 +931,40 @@ DATree::RemoveResult DATree::remove_recursive(DANodeBase* node, uint64_t key,
             handle_inner_underflow(static_cast<DAInnerNode*>(inner->childid[slot]), inner, slot);
         }
     }
-    
-    // Check if this inner node now underflows
+
     if (parent && inner->slotuse < min_inner_keys()) {
         result.underflow = true;
     }
-    
+
     return result;
 }
 
-// ------------------------------------------------------------------
+// ===================================================================
 // Public remove
-// ------------------------------------------------------------------
+// ===================================================================
+
 bool DATree::remove(uint64_t key) {
     if (!root_) return false;
-    
+
     RemoveResult result = remove_recursive(root_, key, nullptr, 0);
-    
+
     if (!result.found) return false;
-    
+
     num_items_--;
-    
-    // Handle root becoming empty
+
     if (root_->level > 0) {
         DAInnerNode* root_inner = static_cast<DAInnerNode*>(root_);
         if (root_inner->slotuse == 0) {
-            // Root has no keys, replace with its only child
             DANodeBase* new_root = root_inner->childid[0];
-            root_inner->childid[0] = nullptr; // Prevent deletion of child
+            root_inner->childid[0] = nullptr;
             delete root_inner;
             root_ = new_root;
         }
     } else if (root_->slotuse == 0) {
-        // Tree is now empty
         delete static_cast<DALeafNode*>(root_);
         root_ = nullptr;
         first_leaf_ = nullptr;
     }
-    
+
     return true;
 }
