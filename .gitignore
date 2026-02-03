@@ -1,14 +1,48 @@
-# Compiled Executables
+# =========================
+# OS junk
+# =========================
+.DS_Store
+
+# =========================
+# Compiled binaries
+# =========================
 *.exe
+*.out
+*.a
+*.so
+benchmark
+quick_test
 
+# =========================
+# macOS debug symbols
+# =========================
+*.dSYM/
+test_simple.exe.dSYM/
+
+# =========================
 # Build artifacts
-*.o
-*.obj
+# =========================
+build/
+bin/
+cmake-build-*/
 
-# Local environment / IDE
+# =========================
+# IDE / editor files
+# =========================
 .vscode/
 .idea/
 
-# Large datasets
-./data
-data/*
+# =========================
+# Private / local notes
+# =========================
+CLAUDE.md
+novelity.md
+
+# =========================
+# Large datasets (local only)
+# =========================
+data/
+
+
+
+third_party/pgm-index/
