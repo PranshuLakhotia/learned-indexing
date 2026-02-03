@@ -1,0 +1,188 @@
+g++ -O3 -std=c++17 -Ithird_party -Iinclude main_benchmark.cpp src/DATree.cpp src/BTreeIndex.cpp src/BinarySearch.cpp src/DataLoader.cpp src/Benchmark.cpp -o benchmark.exe
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+In file included from include/../third_party/alex/src/core/alex.h:39:
+In file included from include/../third_party/alex/src/core/alex_fanout_tree.h:13:
+include/../third_party/alex/src/core/alex_nodes.h:1958:47: error: use of undeclared identifier '_lzcnt_u64'
+ 1958 |                              static_cast<int>(_lzcnt_u64(~left_bitmap_data)) -
+      |                                               ^
+include/../third_party/alex/src/core/alex_nodes.h:1961:48: error: use of undeclared identifier '_tzcnt_u64'
+ 1961 |                               static_cast<int>(_tzcnt_u64(~right_bitmap_data));
+      |                                                ^
+include/../third_party/alex/src/core/alex_nodes.h:1970:47: error: use of undeclared identifier '_lzcnt_u64'
+ 1970 |                              static_cast<int>(_lzcnt_u64(~left_bitmap_data)) -
+      |                                               ^
+include/../third_party/alex/src/core/alex_nodes.h:1991:48: error: use of undeclared identifier '_tzcnt_u64'
+ 1991 |                               static_cast<int>(_tzcnt_u64(~right_bitmap_data));
+      |                                                ^
+include/../third_party/alex/src/core/alex_nodes.h:2049:30: error: use of undeclared identifier '_tzcnt_u64'
+ 2049 |             static_cast<int>(_tzcnt_u64(bitmap_right_gaps)) - bit_pos;
+      |                              ^
+include/../third_party/alex/src/core/alex_nodes.h:2063:46: error: use of undeclared identifier '_lzcnt_u64'
+ 2063 |             bit_pos - (63 - static_cast<int>(_lzcnt_u64(bitmap_left_gaps)));
+      |                                              ^
+include/../third_party/alex/src/core/alex_nodes.h:71:36: warning: 'rebind<alex::AlexModelNode<unsigned long long, unsigned long long>>' is deprecated [-Wdeprecated-declarations]
+   71 |   typedef typename Alloc::template rebind<self_type>::other alloc_type;
+      |                                    ^
+include/../third_party/alex/src/core/alex.h:610:12: note: in instantiation of template class 'alex::AlexModelNode<unsigned long long, unsigned long long>' requested here
+  610 |   typename model_node_type::alloc_type model_node_allocator() {
+      |            ^
+include/AlexIndex.h:9:34: note: in instantiation of template class 'alex::Alex<unsigned long long, unsigned long long>' requested here
+    9 |   alex::Alex<uint64_t, uint64_t> index;
+      |                                  ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:144:10: note: 'rebind<alex::AlexModelNode<unsigned long long, unsigned long long>>' has been explicitly marked deprecated here
+  144 |   struct _LIBCPP_DEPRECATED_IN_CXX17 rebind {
+      |          ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+In file included from include/../third_party/alex/src/core/alex.h:39:
+In file included from include/../third_party/alex/src/core/alex_fanout_tree.h:13:
+include/../third_party/alex/src/core/alex_nodes.h:72:36: warning: 'rebind<alex::AlexNode<unsigned long long, unsigned long long> *>' is deprecated [-Wdeprecated-declarations]
+   72 |   typedef typename Alloc::template rebind<AlexNode<T, P>*>::other
+      |                                    ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:144:10: note: 'rebind<alex::AlexNode<unsigned long long, unsigned long long> *>' has been explicitly marked deprecated here
+  144 |   struct _LIBCPP_DEPRECATED_IN_CXX17 rebind {
+      |          ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+In file included from include/../third_party/alex/src/core/alex.h:39:
+In file included from include/../third_party/alex/src/core/alex_fanout_tree.h:13:
+include/../third_party/alex/src/core/alex_nodes.h:297:36: warning: 'rebind<alex::AlexDataNode<unsigned long long, unsigned long long>>' is deprecated [-Wdeprecated-declarations]
+  297 |   typedef typename Alloc::template rebind<self_type>::other alloc_type;
+      |                                    ^
+include/../third_party/alex/src/core/alex.h:614:12: note: in instantiation of template class 'alex::AlexDataNode<unsigned long long, unsigned long long>' requested here
+  614 |   typename data_node_type::alloc_type data_node_allocator() {
+      |            ^
+include/AlexIndex.h:9:34: note: in instantiation of template class 'alex::Alex<unsigned long long, unsigned long long>' requested here
+    9 |   alex::Alex<uint64_t, uint64_t> index;
+      |                                  ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:144:10: note: 'rebind<alex::AlexDataNode<unsigned long long, unsigned long long>>' has been explicitly marked deprecated here
+  144 |   struct _LIBCPP_DEPRECATED_IN_CXX17 rebind {
+      |          ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+In file included from include/../third_party/alex/src/core/alex.h:39:
+In file included from include/../third_party/alex/src/core/alex_fanout_tree.h:13:
+include/../third_party/alex/src/core/alex_nodes.h:298:36: warning: 'rebind<unsigned long long>' is deprecated [-Wdeprecated-declarations]
+  298 |   typedef typename Alloc::template rebind<T>::other key_alloc_type;
+      |                                    ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:144:10: note: 'rebind<unsigned long long>' has been explicitly marked deprecated here
+  144 |   struct _LIBCPP_DEPRECATED_IN_CXX17 rebind {
+      |          ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+In file included from include/../third_party/alex/src/core/alex.h:39:
+In file included from include/../third_party/alex/src/core/alex_fanout_tree.h:13:
+include/../third_party/alex/src/core/alex_nodes.h:299:36: warning: 'rebind<unsigned long long>' is deprecated [-Wdeprecated-declarations]
+  299 |   typedef typename Alloc::template rebind<P>::other payload_alloc_type;
+      |                                    ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:144:10: note: 'rebind<unsigned long long>' has been explicitly marked deprecated here
+  144 |   struct _LIBCPP_DEPRECATED_IN_CXX17 rebind {
+      |          ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+In file included from include/../third_party/alex/src/core/alex.h:39:
+In file included from include/../third_party/alex/src/core/alex_fanout_tree.h:13:
+include/../third_party/alex/src/core/alex_nodes.h:300:36: warning: 'rebind<std::pair<unsigned long long, unsigned long long>>' is deprecated [-Wdeprecated-declarations]
+  300 |   typedef typename Alloc::template rebind<V>::other value_alloc_type;
+      |                                    ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:144:10: note: 'rebind<std::pair<unsigned long long, unsigned long long>>' has been explicitly marked deprecated here
+  144 |   struct _LIBCPP_DEPRECATED_IN_CXX17 rebind {
+      |          ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+In file included from include/../third_party/alex/src/core/alex.h:39:
+In file included from include/../third_party/alex/src/core/alex_fanout_tree.h:13:
+include/../third_party/alex/src/core/alex_nodes.h:301:36: warning: 'rebind<unsigned long long>' is deprecated [-Wdeprecated-declarations]
+  301 |   typedef typename Alloc::template rebind<uint64_t>::other bitmap_alloc_type;
+      |                                    ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:144:10: note: 'rebind<unsigned long long>' has been explicitly marked deprecated here
+  144 |   struct _LIBCPP_DEPRECATED_IN_CXX17 rebind {
+      |          ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+In file included from main_benchmark.cpp:7:
+In file included from include/PGMIndex.h:5:
+In file included from include/../third_party/pgm-index/include/pgm/pgm_index.hpp:18:
+include/../third_party/pgm-index/include/pgm/piecewise_linear_model.hpp:32:9: warning: Compilation with -fopenmp is optional but recommended [-W#pragma-messages]
+   32 | #pragma message ("Compilation with -fopenmp is optional but recommended")
+      |         ^
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+include/../third_party/alex/src/core/alex.h:626:29: warning: 'destroy' is deprecated [-Wdeprecated-declarations]
+  626 |       data_node_allocator().destroy(static_cast<data_node_type*>(node));
+      |                             ^
+include/../third_party/alex/src/core/alex.h:692:5: note: in instantiation of member function 'alex::Alex<unsigned long long, unsigned long long>::delete_node' requested here
+  692 |     delete_node(superroot_);
+      |     ^
+include/../third_party/alex/src/core/alex.h:219:5: note: in instantiation of member function 'alex::Alex<unsigned long long, unsigned long long>::create_superroot' requested here
+  219 |     create_superroot();
+      |     ^
+include/AlexIndex.h:13:3: note: in instantiation of member function 'alex::Alex<unsigned long long, unsigned long long>::Alex' requested here
+   13 |   AlexIndex() : data_ptr(nullptr) {}
+      |   ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:168:3: note: 'destroy' has been explicitly marked deprecated here
+  168 |   _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_HIDE_FROM_ABI void destroy(pointer __p) { __p->~_Tp(); }
+      |   ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+In file included from main_benchmark.cpp:1:
+In file included from include/AlexIndex.h:2:
+include/../third_party/alex/src/core/alex.h:629:30: warning: 'destroy' is deprecated [-Wdeprecated-declarations]
+  629 |       model_node_allocator().destroy(static_cast<model_node_type*>(node));
+      |                              ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__memory/allocator.h:168:3: note: 'destroy' has been explicitly marked deprecated here
+  168 |   _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_HIDE_FROM_ABI void destroy(pointer __p) { __p->~_Tp(); }
+      |   ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:731:41: note: expanded from macro '_LIBCPP_DEPRECATED_IN_CXX17'
+  731 | #    define _LIBCPP_DEPRECATED_IN_CXX17 _LIBCPP_DEPRECATED
+      |                                         ^
+/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1/__config:696:49: note: expanded from macro '_LIBCPP_DEPRECATED'
+  696 | #      define _LIBCPP_DEPRECATED __attribute__((__deprecated__))
+      |                                                 ^
+10 warnings and 6 errors generated.
+make: *** [benchmark] Error 1
